@@ -430,32 +430,40 @@ export function createKingGeometry(): THREE.Group {
   return group;
 }
 
+const pieceTemplateCache = new Map<string, THREE.Group>();
+
 /**
- * Factory creating piece group by type
+ * Factory creating piece group by type (cached template cloning shares BufferGeometry across all 32 pieces)
  */
 export function createPieceMeshGroup(type: PieceType): THREE.Group {
-  let group: THREE.Group;
-  switch (type.toLowerCase()) {
-    case 'p':
-      group = createPawnGeometry();
-      break;
-    case 'r':
-      group = createRookGeometry();
-      break;
-    case 'n':
-      group = createKnightGeometry();
-      break;
-    case 'b':
-      group = createBishopGeometry();
-      break;
-    case 'q':
-      group = createQueenGeometry();
-      break;
-    case 'k':
-      group = createKingGeometry();
-      break;
-    default:
-      group = createPawnGeometry();
+  const key = type.toLowerCase();
+  let template = pieceTemplateCache.get(key);
+
+  if (!template) {
+    switch (key) {
+      case 'p':
+        template = createPawnGeometry();
+        break;
+      case 'r':
+        template = createRookGeometry();
+        break;
+      case 'n':
+        template = createKnightGeometry();
+        break;
+      case 'b':
+        template = createBishopGeometry();
+        break;
+      case 'q':
+        template = createQueenGeometry();
+        break;
+      case 'k':
+        template = createKingGeometry();
+        break;
+      default:
+        template = createPawnGeometry();
+    }
+    pieceTemplateCache.set(key, template);
   }
-  return group;
+
+  return template.clone();
 }

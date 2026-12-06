@@ -42,6 +42,7 @@ export interface MatchConfig {
   difficulty: AIDifficulty;
   whiteName: string;
   blackName: string;
+  openCoachOnStart?: boolean;
 }
 
 export interface CriticalState {
@@ -60,3 +61,46 @@ export interface MoveHint {
   explanation: string;
   isOpening?: boolean;
 }
+
+export interface SavedMatchSummary {
+  id: string;
+  opponent: string;
+  winnerName: string;
+  result: 'win' | 'loss' | 'draw';
+  mode: GameMode;
+  timeControl: TimeControl;
+  movesCount: number;
+  playedAt: number;
+}
+
+export interface UserProfile {
+  userId: string;
+  displayName: string;
+  email?: string;
+  isGuest?: boolean;
+  createdAt: number;
+  lastLoginAt: number;
+  streak: number;
+  puzzlesSolved: number;
+  ratings: {
+    blitz: number;
+    bullet: number;
+    rapid: number;
+  };
+  gamesPlayed: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  history: SavedMatchSummary[];
+}
+
+export interface ChessPuzzle {
+  id: string;
+  title: string;
+  difficulty: 'Beginner' | 'Intermediate' | 'Master';
+  fen: string;
+  solutionFrom: string;
+  solutionTo: string;
+  explanation: string;
+}
+

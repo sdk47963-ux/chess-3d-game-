@@ -12,15 +12,27 @@ export interface ThemeMaterials {
   ambientColor: number;
 }
 
+let cachedWoodLight: THREE.CanvasTexture | null = null;
+let cachedWoodDark: THREE.CanvasTexture | null = null;
+let cachedMarbleLight: THREE.CanvasTexture | null = null;
+let cachedMarbleDark: THREE.CanvasTexture | null = null;
+
+function getWoodTextures() {
+  if (!cachedWoodLight) cachedWoodLight = createWoodTexture(false);
+  if (!cachedWoodDark) cachedWoodDark = createWoodTexture(true);
+  return { woodLight: cachedWoodLight, woodDark: cachedWoodDark };
+}
+
+function getMarbleTextures() {
+  if (!cachedMarbleLight) cachedMarbleLight = createMarbleTexture(false);
+  if (!cachedMarbleDark) cachedMarbleDark = createMarbleTexture(true);
+  return { marbleLight: cachedMarbleLight, marbleDark: cachedMarbleDark };
+}
+
 export function createThemeMaterials(
   themeId: BoardThemeId,
   isSoftwareGl: boolean
 ): ThemeMaterials {
-  const woodLight = createWoodTexture(false);
-  const woodDark = createWoodTexture(true);
-  const marbleLight = createMarbleTexture(false);
-  const marbleDark = createMarbleTexture(true);
-
   switch (themeId) {
     case 'luxury-metal': {
       const whitePiece = new THREE.MeshPhysicalMaterial({
@@ -69,6 +81,7 @@ export function createThemeMaterials(
     }
 
     case 'royal-marble': {
+      const { marbleLight, marbleDark } = getMarbleTextures();
       const whitePiece = new THREE.MeshPhysicalMaterial({
         color: 0xf4f6f8,
         map: marbleLight,
@@ -170,6 +183,7 @@ export function createThemeMaterials(
 
     case 'classical':
     default: {
+      const { woodLight, woodDark } = getWoodTextures();
       const whitePiece = new THREE.MeshPhysicalMaterial({
         color: 0xf5eedc,
         map: woodLight,

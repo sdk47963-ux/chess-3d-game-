@@ -13,6 +13,8 @@ import { MoveCoachCard } from './components/MoveCoachCard';
 import { PromotionModal } from './components/PromotionModal';
 import { GameOverModal } from './components/GameOverModal';
 import { NewGameModal } from './components/NewGameModal';
+import { AuthWelcomeModal } from './components/AuthWelcomeModal';
+import { HomeHubModal } from './components/HomeHubModal';
 import {
   AIDifficulty,
   BoardThemeId,
@@ -24,27 +26,55 @@ import {
   MatchConfig,
   CriticalState,
   MoveHint,
+  UserProfile,
+  ChessPuzzle,
 } from './chess/types';
 import { getBestAIMove } from './chess/ai';
 import { detectCriticalState, generateMoveHint } from './chess/hintsAndTension';
+import {
+  getActiveUser,
+  incrementPuzzleSolved,
+  recordMatchResult,
+} from './chess/userStore';
+import { CHESS_PUZZLES } from './chess/puzzles';
 import { sounds } from './audio/soundEffects';
+import { Puzzle, Lightbulb, ArrowRight, X, CheckCircle2, AlertCircle, Play, SlidersHorizontal } from 'lucide-react';
 
 export default function App() {
   // Chess engine instance
   const chessRef = useRef<Chess>(new Chess());
   const sceneManagerRef = useRef<ChessSceneManager | null>(null);
 
+  // Account & Auth State
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => getActiveUser());
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(() => !getActiveUser());
+  const [isHomeHubOpen, setIsHomeHubOpen] = useState<boolean>(false);
+
+  // Interactive Tactical Puzzle State
+  const [activePuzzle, setActivePuzzle] = useState<ChessPuzzle | null>(null);
+  const activePuzzleRef = useRef<ChessPuzzle | null>(null);
+  activePuzzleRef.current = activePuzzle;
+  const [puzzleStatus, setPuzzleStatus] = useState<'playing' | 'solved' | 'wrong'>('playing');
+  const [puzzleIndex, setPuzzleIndex] = useState<number>(0);
+
   // Match Configuration & Names
   const [gameMode, setGameMode] = useState<GameMode>('vs-ai');
   const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>('intermediate');
   const [playerSide, setPlayerSide] = useState<PlayerColor>('w');
   const [timeControl, setTimeControl] = useState<TimeControl>('none');
-  const [whiteName, setWhiteName] = useState<string>('Player (You)');
-  const [blackName, setBlackName] = useState<string>('AI Grandmaster');
+  const [whiteName, setWhiteName] = useState<string>(() => {
+    const u = getActiveUser();
+    return u && !u.isGuest ? u.displayName : 'Player (You)';
+  });
+  const [blackName, setBlackName] = useState<string>('Club Engine');
   const [theme, setTheme] = useState<BoardThemeId>('classical');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('white');
 
-  // Match State
+  // Match State (Standby by default: does NOT start until user taps Play / Start)
+  const [hasGameStarted, setHasGameStarted] = useState<boolean>(false);
+  const hasGameStartedRef = useRef<boolean>(false);
+  hasGameStartedRef.current = hasGameStarted;
+  const [standbyAttention, setStandbyAttention] = useState<boolean>(false);
   const [currentTurn, setCurrentTurn] = useState<PlayerColor>('w');
   const [isCheck, setIsCheck] = useState<boolean>(false);
   const [isThinking, setIsThinking] = useState<boolean>(false);
@@ -64,7 +94,9 @@ export default function App() {
   const prevCriticalLevelRef = useRef<string>('none');
 
   // Interactive Coach & Opening Hints
-  const [isCoachOpen, setIsCoachOpen] = useState<boolean>(true); // Open by default in first game so user can play easily
+  const [isCoachOpen, setIsCoachOpen] = useState<boolean>(true);
+  const isCoachOpenRef = useRef<boolean>(true);
+  isCoachOpenRef.current = isCoachOpen;
   const [currentHint, setCurrentHint] = useState<MoveHint | null>(null);
   const [selectedPieceType, setSelectedPieceType] = useState<string | null>(null);
 
@@ -95,6 +127,9 @@ export default function App() {
     reason: '',
   });
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const matchRecordedRef = useRef<boolean>(false);
+  const movesCountRef = useRef<number>(0);
+  movesCountRef.current = moves.length;
 
   // Compute Material Advantage & Captured Pieces
   const updateCapturedPiecesAndAdvantage = useCallback(() => {
@@ -136,8 +171,9 @@ export default function App() {
     setMaterialAdvantage(scoreW - scoreB);
   }, []);
 
-  // Update Move Hint
-  const updateHint = useCallback(async (selectedSq?: Square | null) => {
+  // Update Move Hint (Skipped when Coach panel is closed so gameplay has zero lag)
+  const updateHint = useCallback(async (selectedSq?: Square | null, force?: boolean) => {
+    if (!force && !isCoachOpenRef.current) return;
     const chess = chessRef.current;
     if (chess.isGameOver()) {
       setCurrentHint(null);
@@ -147,6 +183,7 @@ export default function App() {
 
     try {
       const hint = await generateMoveHint(chess, selectedSq);
+      if (!force && !isCoachOpenRef.current) return;
       setCurrentHint(hint);
       if (hint && sceneManagerRef.current) {
         sceneManagerRef.current.setHintMove(hint.from, hint.to);
@@ -155,6 +192,44 @@ export default function App() {
       console.error('Hint generation error:', e);
     }
   }, []);
+
+  // Persist finished match result to signed-in User ID profile
+  const saveFinishedMatch = useCallback(
+    (winner: PlayerColor | 'draw', winnerName: string) => {
+      if (matchRecordedRef.current || activePuzzle) return;
+      matchRecordedRef.current = true;
+      if (!currentUser || currentUser.isGuest || gameMode === 'sandbox') return;
+
+      const result: 'win' | 'loss' | 'draw' =
+        winner === 'draw'
+          ? 'draw'
+          : gameMode === 'vs-ai'
+          ? winner === playerSide
+            ? 'win'
+            : 'loss'
+          : winner === 'w'
+          ? 'win'
+          : 'loss';
+
+      const opponent =
+        gameMode === 'vs-ai'
+          ? playerSide === 'w'
+            ? blackName
+            : whiteName
+          : blackName;
+
+      const updated = recordMatchResult(currentUser, {
+        opponent,
+        winnerName,
+        result,
+        mode: gameMode,
+        timeControl,
+        movesCount: movesCountRef.current,
+      });
+      setCurrentUser(updated);
+    },
+    [activePuzzle, currentUser, gameMode, playerSide, whiteName, blackName, timeControl]
+  );
 
   // Sync 3D scene highlights and check indicators, plus critical tension sound detection
   const syncSceneHighlights = useCallback(() => {
@@ -208,6 +283,8 @@ export default function App() {
       const calculatedWinnerName =
         winner === 'w' ? whiteName : winner === 'b' ? blackName : 'Draw';
 
+      saveFinishedMatch(winner, calculatedWinnerName);
+
       setGameOverState({
         isOpen: true,
         winner,
@@ -221,11 +298,11 @@ export default function App() {
       return true;
     }
     return false;
-  }, [whiteName, blackName]);
+  }, [whiteName, blackName, saveFinishedMatch]);
 
   // Timer interval
   useEffect(() => {
-    if (!isClockRunning || timeControl === 'none') return;
+    if (!isClockRunning || timeControl === 'none' || activePuzzle) return;
 
     const timer = setInterval(() => {
       if (currentTurn === 'w') {
@@ -233,6 +310,7 @@ export default function App() {
           if (prev <= 1) {
             clearInterval(timer);
             setIsClockRunning(false);
+            saveFinishedMatch('b', blackName);
             setGameOverState({
               isOpen: true,
               winner: 'b',
@@ -249,6 +327,7 @@ export default function App() {
           if (prev <= 1) {
             clearInterval(timer);
             setIsClockRunning(false);
+            saveFinishedMatch('w', whiteName);
             setGameOverState({
               isOpen: true,
               winner: 'w',
@@ -264,17 +343,17 @@ export default function App() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isClockRunning, currentTurn, timeControl, whiteName, blackName]);
+  }, [isClockRunning, currentTurn, timeControl, activePuzzle, whiteName, blackName, saveFinishedMatch]);
 
-  // Handle AI turn execution
+  // Handle AI turn execution (Snappy ~120ms response + time-budgeted search)
   const executeAIMove = useCallback(async () => {
     const chess = chessRef.current;
     if (chess.isGameOver()) return;
 
     setIsThinking(true);
 
-    // AI think delay so moves feel organic (500ms - 800ms)
-    await new Promise((resolve) => setTimeout(resolve, 550));
+    // Brief yield before search so UI updates cleanly without lag
+    await new Promise((resolve) => setTimeout(resolve, 120));
 
     try {
       const bestMove = await getBestAIMove(chess, aiDifficulty);
@@ -355,6 +434,43 @@ export default function App() {
       const scene = sceneManagerRef.current;
       if (!scene) return;
 
+      // Puzzle verification mode
+      if (activePuzzle) {
+        if (puzzleStatus === 'solved') return;
+        const isCorrect =
+          from === activePuzzle.solutionFrom && to === activePuzzle.solutionTo;
+
+        if (!isCorrect) {
+          sounds.playClick();
+          setPuzzleStatus('wrong');
+          setSelectedSquare(null);
+          scene.setSelectedSquare(null, []);
+          return;
+        }
+
+        const puzzleMove = chess.move({ from, to, promotion: promotionPiece || 'q' });
+        if (!puzzleMove) return;
+
+        scene.setHintMove(null, null);
+        scene.setSelectedSquare(null, []);
+        setSelectedSquare(null);
+        setSelectedPieceType(null);
+
+        scene.animateMove(from, to, () => {
+          sounds.playVictory();
+          scene.setLastMove(from, to);
+          setCurrentTurn(chess.turn() as PlayerColor);
+          setIsCheck(chess.inCheck());
+          syncSceneHighlights();
+          setPuzzleStatus('solved');
+          if (currentUser) {
+            const updated = incrementPuzzleSolved(currentUser);
+            setCurrentUser(updated);
+          }
+        });
+        return;
+      }
+
       try {
         const moveAttempt = chess.move({
           from,
@@ -434,6 +550,9 @@ export default function App() {
       }
     },
     [
+      activePuzzle,
+      puzzleStatus,
+      currentUser,
       isClockRunning,
       timeControl,
       gameMode,
@@ -446,12 +565,19 @@ export default function App() {
     ]
   );
 
-  // Square Click Handler: Smooth, intuitive picking & teaching
+  // Square Click Handler: Smooth, intuitive picking & teaching (blocked in standby until user taps Play)
   const handleSquareClick = useCallback(
     (clickedSquare: string) => {
       const chess = chessRef.current;
       const scene = sceneManagerRef.current;
       if (!scene || isThinking) return;
+
+      if (!hasGameStartedRef.current && !activePuzzleRef.current) {
+        sounds.playClick();
+        setStandbyAttention(true);
+        setTimeout(() => setStandbyAttention(false), 1100);
+        return;
+      }
 
       const sq = clickedSquare as Square;
       const pieceOnSquare = chess.get(sq);
@@ -523,17 +649,15 @@ export default function App() {
     [selectedSquare, isThinking, gameMode, playerSide, currentTurn, executeMove, updateHint]
   );
 
-  // Scene Ready Callback
+  // Scene Ready Callback (Keep board idle until user taps Play)
   const handleSceneReady = useCallback(
     (manager: ChessSceneManager) => {
       sceneManagerRef.current = manager;
       manager.syncBoard(chessRef.current.board());
       manager.setCameraPreset(cameraPreset);
       manager.setCameraLocked(isCameraLocked);
-      // Generate initial first move recommendation
-      updateHint();
     },
-    [cameraPreset, isCameraLocked, updateHint]
+    [cameraPreset, isCameraLocked]
   );
 
   // Camera Lock Toggle: locks 3D view so touches cleanly move pieces without camera drift
@@ -561,8 +685,12 @@ export default function App() {
   // Start New Match Handler: Immediately functional and easy to play
   const handleStartGame = useCallback(
     (config: MatchConfig) => {
-      // Fanfare on match start!
       sounds.playStart();
+      setActivePuzzle(null);
+      setPuzzleStatus('playing');
+      setHasGameStarted(true);
+      hasGameStartedRef.current = true;
+      matchRecordedRef.current = false;
 
       chessRef.current = new Chess();
       const chess = chessRef.current;
@@ -597,8 +725,9 @@ export default function App() {
       prevCriticalLevelRef.current = 'none';
       setGameOverState({ isOpen: false, winner: null, winnerName: '', reason: '' });
 
-      // Keep coach active so the user receives instant guidance on their first move
-      setIsCoachOpen(true);
+      // Enable coach on demand or if Play Coach was picked
+      const shouldCoach = config.openCoachOnStart ?? isCoachOpenRef.current;
+      setIsCoachOpen(shouldCoach);
 
       // Clocks
       let initialSeconds = 600;
@@ -623,16 +752,15 @@ export default function App() {
 
       updateCapturedPiecesAndAdvantage();
 
-      // Immediate first move hint for White
-      if (resolvedSide === 'w' || config.mode !== 'vs-ai') {
-        updateHint();
+      if (shouldCoach && (resolvedSide === 'w' || config.mode !== 'vs-ai')) {
+        updateHint(null, true);
       }
 
-      // If player picked Black and game is vs AI, AI makes the first move!
+      // If player picked Black and game is vs AI, AI makes the first move quickly
       if (config.mode === 'vs-ai' && resolvedSide === 'b') {
         setTimeout(() => {
           executeAIMove();
-        }, 500);
+        }, 150);
       }
     },
     [updateCapturedPiecesAndAdvantage, executeAIMove, updateHint]
@@ -641,6 +769,9 @@ export default function App() {
   // RESET KEY HANDLER: Instantly reset board and game
   const handleResetGame = useCallback(() => {
     sounds.playPlace();
+    setActivePuzzle(null);
+    setPuzzleStatus('playing');
+    matchRecordedRef.current = false;
     chessRef.current = new Chess();
     const chess = chessRef.current;
 
@@ -678,16 +809,30 @@ export default function App() {
     }
 
     updateCapturedPiecesAndAdvantage();
-    // Update first move hint
-    updateHint();
+    if (hasGameStartedRef.current && isCoachOpenRef.current) {
+      updateHint();
+    }
 
-    // If player is Black in vs-ai mode, trigger AI first move
-    if (gameMode === 'vs-ai' && playerSide === 'b') {
+    // If player is Black in vs-ai mode and game has started, trigger AI first move
+    if (hasGameStartedRef.current && gameMode === 'vs-ai' && playerSide === 'b') {
       setTimeout(() => {
         executeAIMove();
-      }, 500);
+      }, 150);
     }
   }, [timeControl, gameMode, playerSide, updateCapturedPiecesAndAdvantage, executeAIMove, updateHint]);
+
+  // Quick Play Handler: Starts the game right when user taps Play
+  const handleQuickPlay = useCallback(() => {
+    handleStartGame({
+      mode: gameMode,
+      timeControl,
+      side: playerSide,
+      difficulty: aiDifficulty,
+      whiteName,
+      blackName,
+      openCoachOnStart: isCoachOpenRef.current,
+    });
+  }, [handleStartGame, gameMode, timeControl, playerSide, aiDifficulty, whiteName, blackName]);
 
   // Undo Move
   const handleUndo = useCallback(() => {
@@ -731,12 +876,72 @@ export default function App() {
     setCameraPreset((prev) => (prev === 'white' ? 'black' : 'white'));
   }, []);
 
+  // Start Interactive Tactical Puzzle on the 3D Board
+  const loadPuzzleAtIndex = useCallback(
+    (idx: number) => {
+      const targetIdx = ((idx % CHESS_PUZZLES.length) + CHESS_PUZZLES.length) % CHESS_PUZZLES.length;
+      const puzzle = CHESS_PUZZLES[targetIdx];
+      setPuzzleIndex(targetIdx);
+      setActivePuzzle(puzzle);
+      activePuzzleRef.current = puzzle;
+      setHasGameStarted(true);
+      hasGameStartedRef.current = true;
+      setPuzzleStatus('playing');
+      setIsCoachOpen(false);
+      setIsHomeHubOpen(false);
+      setGameOverState({ isOpen: false, winner: null, winnerName: '', reason: '' });
+      setIsClockRunning(false);
+      setIsThinking(false);
+      setGameMode('sandbox');
+      setPlayerSide('w');
+
+      chessRef.current = new Chess(puzzle.fen);
+      const chess = chessRef.current;
+      setMoves([]);
+      setCurrentTurn(chess.turn() as PlayerColor);
+      setIsCheck(chess.inCheck());
+      setSelectedSquare(null);
+      setSelectedPieceType(null);
+      setCriticalState({ isCritical: false, level: 'none', message: '' });
+
+      if (sceneManagerRef.current) {
+        sceneManagerRef.current.setCameraLocked(true);
+        sceneManagerRef.current.syncBoard(chess.board());
+        sceneManagerRef.current.setSelectedSquare(null, []);
+        sceneManagerRef.current.setLastMove(null, null);
+        sceneManagerRef.current.setCheckSquare(null);
+        sceneManagerRef.current.setHintMove(null, null);
+        sceneManagerRef.current.setCameraPreset('white');
+      }
+      updateCapturedPiecesAndAdvantage();
+      sounds.playStart();
+    },
+    [updateCapturedPiecesAndAdvantage]
+  );
+
+  // Auth callback from AuthWelcomeModal
+  const handleAuthenticated = useCallback(
+    (user: UserProfile, _isReturning: boolean) => {
+      setCurrentUser(user);
+      setIsAuthModalOpen(false);
+      if (!user.isGuest) {
+        setWhiteName(user.displayName);
+        setIsHomeHubOpen(true);
+      } else {
+        setWhiteName('Guest Player');
+      }
+    },
+    []
+  );
+
   // Resign
   const handleResign = useCallback(() => {
     setIsClockRunning(false);
     const winner: PlayerColor = currentTurn === 'w' ? 'b' : 'w';
     const nameOfWinner = winner === 'w' ? whiteName : blackName;
     const nameOfResigner = currentTurn === 'w' ? whiteName : blackName;
+
+    saveFinishedMatch(winner, nameOfWinner);
 
     setGameOverState({
       isOpen: true,
@@ -745,7 +950,7 @@ export default function App() {
       reason: `${nameOfResigner} resigned. ${nameOfWinner} (${winner === 'w' ? 'White' : 'Black'}) wins!`,
     });
     sounds.playDefeat();
-  }, [currentTurn, whiteName, blackName]);
+  }, [currentTurn, whiteName, blackName, saveFinishedMatch]);
 
   // Toggle Mute
   const handleToggleMute = useCallback(() => {
@@ -758,7 +963,7 @@ export default function App() {
     if (!isCoachOpen) {
       setIsCoachOpen(true);
       sounds.playHint();
-      updateHint(selectedSquare);
+      updateHint(selectedSquare, true);
     } else {
       setIsCoachOpen(false);
       sounds.playClick();
@@ -770,7 +975,7 @@ export default function App() {
   const handleRequestHint = useCallback(() => {
     setIsCoachOpen(true);
     sounds.playHint();
-    updateHint(selectedSquare);
+    updateHint(selectedSquare, true);
   }, [selectedSquare, updateHint]);
 
   // GLOBAL KEYBOARD SHORTCUTS: S (Start), R (Reset), H (Hint/Coach), U (Undo), F (Flip), M (Mute), 1-5 (Camera)
@@ -891,16 +1096,139 @@ export default function App() {
           setIsNewGameModalOpen(true);
         }}
         onResetGameClick={handleResetGame}
+        currentUser={currentUser}
+        onOpenUserHub={() => {
+          sounds.playClick();
+          setIsHomeHubOpen(true);
+        }}
+        onOpenLogin={() => {
+          sounds.playClick();
+          setIsAuthModalOpen(true);
+        }}
+        hasGameStarted={hasGameStarted || !!activePuzzle}
       />
 
-      {/* Interactive Move Coach Card & Opening Advice (Teaches how pieces move on click) */}
+      {/* Standby Tap-to-Play Bar (Shown before Play/Start is tapped so game never starts in advance) */}
+      {!hasGameStarted &&
+        !activePuzzle &&
+        !isAuthModalOpen &&
+        !isHomeHubOpen &&
+        !isNewGameModalOpen &&
+        !gameOverState.isOpen && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
+            <div
+              className={`flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-[#302e2b]/95 border shadow-2xl transition-transform duration-200 ${
+                standbyAttention
+                  ? 'border-[#81b64c] ring-4 ring-[#81b64c]/40 scale-105'
+                  : 'border-white/15'
+              }`}
+            >
+              <span className="text-xs sm:text-sm font-semibold text-neutral-200 whitespace-nowrap">
+                {standbyAttention ? 'Tap Play to start moving pieces' : 'Board Ready'}
+              </span>
+
+              <button
+                type="button"
+                onClick={handleQuickPlay}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#81b64c] hover:bg-[#93c85c] text-white font-black text-xs sm:text-sm shadow-lg transition cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-4 h-4 fill-white" />
+                <span>Play</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playClick();
+                  setIsNewGameModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#262421] hover:bg-[#3d3a36] border border-white/15 text-neutral-200 font-semibold text-xs transition cursor-pointer whitespace-nowrap"
+                title="Choose Time Control & Mode"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-300" />
+                <span className="hidden sm:inline">Options</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Interactive Puzzle Prompt Overlay */}
+      {activePuzzle && (
+        <div className="fixed top-20 left-4 z-20 w-72 sm:w-80 bg-[#302e2b]/95 border border-[#81b64c]/60 rounded-2xl p-4 shadow-2xl text-neutral-100 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Puzzle className="w-4 h-4 text-[#a3d160]" />
+              <span className="text-xs font-extrabold uppercase tracking-wider text-[#a3d160]">
+                {activePuzzle.difficulty} Puzzle
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleResetGame}
+              className="p-1 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              title="Exit Puzzle"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <h4 className="font-bold text-sm text-white">{activePuzzle.title}</h4>
+
+          {puzzleStatus === 'solved' ? (
+            <div className="p-2.5 rounded-xl bg-[#81b64c]/20 border border-[#81b64c]/50 text-xs text-[#d6f5b0] flex flex-col gap-2">
+              <div className="flex items-center gap-1.5 font-bold">
+                <CheckCircle2 className="w-4 h-4 text-[#81b64c]" />
+                <span>Solved! Brilliant tactic!</span>
+              </div>
+              <p className="text-neutral-200 leading-relaxed">{activePuzzle.explanation}</p>
+              <button
+                type="button"
+                onClick={() => loadPuzzleAtIndex(puzzleIndex + 1)}
+                className="w-full py-2 rounded-lg bg-[#81b64c] hover:bg-[#93c85c] text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <span>Next Puzzle</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <>
+              {puzzleStatus === 'wrong' ? (
+                <div className="p-2 rounded-lg bg-red-950/60 border border-red-500/40 text-xs text-red-200 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>Not the best move — try again!</span>
+                </div>
+              ) : (
+                <p className="text-xs text-neutral-300">
+                  White to move. Tap a piece on the 3D board to find the winning move.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playHint();
+                  sceneManagerRef.current?.setHintMove(
+                    activePuzzle.solutionFrom,
+                    activePuzzle.solutionTo
+                  );
+                }}
+                className="self-start flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#262421] hover:bg-[#383531] border border-white/10 text-xs font-semibold text-[#a3d160] cursor-pointer"
+              >
+                <Lightbulb className="w-3.5 h-3.5" />
+                <span>Show Hint</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Interactive Move Coach Card & Opening Advice (Only shown after Play/Start is tapped) */}
       <MoveCoachCard
         currentHint={currentHint}
         selectedPieceType={selectedPieceType}
         selectedSquare={selectedSquare}
         currentTurn={currentTurn}
         movesCount={moves.length}
-        isOpen={isCoachOpen && !gameOverState.isOpen}
+        isOpen={hasGameStarted && isCoachOpen && !gameOverState.isOpen && !activePuzzle}
         onClose={() => {
           setIsCoachOpen(false);
           sceneManagerRef.current?.setHintMove(null, null);
@@ -920,7 +1248,7 @@ export default function App() {
         onGameModeChange={(mode) => setGameMode(mode)}
         aiDifficulty={aiDifficulty}
         onDifficultyChange={(diff) => setAiDifficulty(diff)}
-        canUndo={moves.length > 0 && !isThinking}
+        canUndo={moves.length > 0 && !isThinking && !activePuzzle}
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
         onRedo={() => {}}
@@ -968,7 +1296,45 @@ export default function App() {
         currentDifficulty={aiDifficulty}
         defaultWhiteName={whiteName}
         defaultBlackName={blackName}
+        activeUserName={currentUser && !currentUser.isGuest ? currentUser.displayName : undefined}
       />
+
+      {/* First-Time Welcome / Returning Login User ID Popup */}
+      <AuthWelcomeModal
+        isOpen={isAuthModalOpen}
+        onAuthenticated={handleAuthenticated}
+        allowClose={!!currentUser}
+        onClose={() => setIsAuthModalOpen(false)}
+      />
+
+      {/* Player Home Hub Modal (Ratings, Puzzles, Game History, Play) */}
+      {currentUser && (
+        <HomeHubModal
+          isOpen={isHomeHubOpen}
+          user={currentUser}
+          onClose={() => setIsHomeHubOpen(false)}
+          onOpenNewGame={() => {
+            setIsHomeHubOpen(false);
+            setIsNewGameModalOpen(true);
+          }}
+          onStartPuzzle={() => loadPuzzleAtIndex(puzzleIndex)}
+          onStartFriendMatch={() => {
+            setIsHomeHubOpen(false);
+            handleStartGame({
+              mode: 'pass-and-play',
+              timeControl: '5+0',
+              side: 'w',
+              difficulty: aiDifficulty,
+              whiteName: currentUser.displayName,
+              blackName: 'Friend (Black)',
+            });
+          }}
+          onSwitchAccount={() => {
+            setIsHomeHubOpen(false);
+            setIsAuthModalOpen(true);
+          }}
+        />
+      )}
     </div>
   );
 }

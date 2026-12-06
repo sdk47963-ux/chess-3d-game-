@@ -6,9 +6,10 @@ import * as THREE from 'three';
  */
 
 export function createWoodTexture(isDark: boolean = false): THREE.CanvasTexture {
+  const size = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
   const baseHue = isDark ? 24 : 36;
@@ -16,40 +17,29 @@ export function createWoodTexture(isDark: boolean = false): THREE.CanvasTexture 
   const baseLight = isDark ? 16 : 74;
 
   ctx.fillStyle = `hsl(${baseHue}, ${baseSat}%, ${baseLight}%)`;
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, size, size);
 
-  // Wood grain rings & fiber lines
-  for (let i = 0; i < 400; i++) {
-    const y = Math.random() * 512;
-    const thickness = 0.5 + Math.random() * 2.2;
-    const alpha = 0.04 + Math.random() * 0.08;
-    const waveFreq = 0.01 + Math.random() * 0.02;
-    const waveAmp = 4 + Math.random() * 12;
+  // Fast, rich wood grain lines
+  for (let i = 0; i < 140; i++) {
+    const y = Math.random() * size;
+    const thickness = 0.6 + Math.random() * 1.8;
+    const alpha = 0.05 + Math.random() * 0.08;
+    const waveFreq = 0.02 + Math.random() * 0.03;
+    const waveAmp = 3 + Math.random() * 8;
 
     ctx.beginPath();
     ctx.strokeStyle = isDark
       ? `rgba(15, 8, 4, ${alpha})`
-      : `rgba(180, 140, 90, ${alpha})`;
+      : `rgba(170, 130, 80, ${alpha})`;
     ctx.lineWidth = thickness;
 
-    for (let x = 0; x <= 512; x += 8) {
+    for (let x = 0; x <= size; x += 16) {
       const offset = Math.sin(x * waveFreq) * waveAmp;
       if (x === 0) ctx.moveTo(x, y + offset);
       else ctx.lineTo(x, y + offset);
     }
     ctx.stroke();
   }
-
-  // Subtle wood pores
-  const imgData = ctx.getImageData(0, 0, 512, 512);
-  const data = imgData.data;
-  for (let p = 0; p < data.length; p += 4) {
-    const noise = (Math.random() - 0.5) * (isDark ? 8 : 12);
-    data[p] = Math.min(255, Math.max(0, data[p] + noise));
-    data[p + 1] = Math.min(255, Math.max(0, data[p + 1] + noise));
-    data[p + 2] = Math.min(255, Math.max(0, data[p + 2] + noise));
-  }
-  ctx.putImageData(imgData, 0, 0);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -59,30 +49,30 @@ export function createWoodTexture(isDark: boolean = false): THREE.CanvasTexture 
 }
 
 export function createMarbleTexture(isDark: boolean = false): THREE.CanvasTexture {
+  const size = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
   ctx.fillStyle = isDark ? '#14171a' : '#eceff1';
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, size, size);
 
-  // Veins
   const veinColor = isDark ? 'rgba(70, 90, 110, ' : 'rgba(120, 140, 150, ';
-  for (let v = 0; v < 14; v++) {
-    let x = Math.random() * 512;
-    let y = Math.random() * 512;
+  for (let v = 0; v < 10; v++) {
+    let x = Math.random() * size;
+    let y = Math.random() * size;
     ctx.beginPath();
     ctx.moveTo(x, y);
 
-    const steps = 30 + Math.floor(Math.random() * 40);
-    const alpha = 0.08 + Math.random() * 0.16;
+    const steps = 18 + Math.floor(Math.random() * 20);
+    const alpha = 0.09 + Math.random() * 0.16;
     ctx.strokeStyle = veinColor + alpha + ')';
-    ctx.lineWidth = 1 + Math.random() * 3.5;
+    ctx.lineWidth = 1 + Math.random() * 2.5;
 
     for (let s = 0; s < steps; s++) {
-      x += (Math.random() - 0.45) * 25;
-      y += (Math.random() - 0.45) * 25;
+      x += (Math.random() - 0.45) * 18;
+      y += (Math.random() - 0.45) * 18;
       ctx.lineTo(x, y);
     }
     ctx.stroke();

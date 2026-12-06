@@ -1,6 +1,6 @@
 import React from 'react';
-import { Volume2, VolumeX, RotateCcw, Crown, ShieldAlert, Zap, Play, RotateCw, Lightbulb, Flame, Activity, Lock, Unlock } from 'lucide-react';
-import { PlayerColor, GameMode, CriticalState } from '../chess/types';
+import { Volume2, VolumeX, RotateCcw, Crown, ShieldAlert, Zap, Play, RotateCw, Lightbulb, Flame, Activity, Lock, Unlock, User as UserIcon, LogIn } from 'lucide-react';
+import { PlayerColor, GameMode, CriticalState, UserProfile } from '../chess/types';
 
 interface TopHeaderProps {
   currentTurn: PlayerColor;
@@ -27,6 +27,10 @@ interface TopHeaderProps {
   onToggleMute: () => void;
   onNewGameClick: () => void;
   onResetGameClick: () => void;
+  currentUser?: UserProfile | null;
+  onOpenUserHub?: () => void;
+  onOpenLogin?: () => void;
+  hasGameStarted?: boolean;
 }
 
 function formatTime(seconds: number): string {
@@ -61,6 +65,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onToggleMute,
   onNewGameClick,
   onResetGameClick,
+  currentUser,
+  onOpenUserHub,
+  onOpenLogin,
+  hasGameStarted = true,
 }) => {
   const isGameOver = winner !== null;
 
@@ -77,7 +85,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 Grandmaster 3D
               </span>
               <span className="text-[10px] text-neutral-400">
-                {gameMode === 'vs-ai'
+                {!hasGameStarted
+                  ? 'Tap Play to Start'
+                  : gameMode === 'vs-ai'
                   ? 'vs AI Engine'
                   : gameMode === 'pass-and-play'
                   ? '2-Player Local'
@@ -112,7 +122,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           {/* Black Player */}
           <div
             className={`flex items-center gap-2.5 px-3.5 py-1.5 rounded-2xl border transition-all ${
-              currentTurn === 'b' && !isGameOver
+              hasGameStarted && currentTurn === 'b' && !isGameOver
                 ? 'bg-neutral-800 border-amber-400/90 shadow-lg ring-2 ring-amber-400/40 text-neutral-100'
                 : 'bg-neutral-900/90 border-neutral-800 text-neutral-400'
             }`}
@@ -138,7 +148,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           {/* White Player */}
           <div
             className={`flex items-center gap-2.5 px-3.5 py-1.5 rounded-2xl border transition-all ${
-              currentTurn === 'w' && !isGameOver
+              hasGameStarted && currentTurn === 'w' && !isGameOver
                 ? 'bg-neutral-800 border-amber-400/90 shadow-lg ring-2 ring-amber-400/40 text-neutral-100'
                 : 'bg-neutral-900/90 border-neutral-800 text-neutral-400'
             }`}
@@ -234,10 +244,33 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </span>
           </button>
 
+          {/* User Profile / Log In Button */}
+          {currentUser && !currentUser.isGuest && onOpenUserHub ? (
+            <button
+              onClick={onOpenUserHub}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#262421] hover:bg-[#383531] border border-[#81b64c]/50 text-xs font-bold text-white transition shadow-lg cursor-pointer whitespace-nowrap shrink-0"
+              title={`Open Player Hub (ID: ${currentUser.userId})`}
+            >
+              <span className="w-5 h-5 rounded-md bg-[#81b64c] text-neutral-950 font-black text-[10px] flex items-center justify-center shrink-0">
+                {currentUser.displayName.slice(0, 2).toUpperCase()}
+              </span>
+              <span className="hidden lg:inline max-w-[90px] truncate">{currentUser.displayName}</span>
+            </button>
+          ) : onOpenLogin ? (
+            <button
+              onClick={onOpenLogin}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#262421] hover:bg-[#383531] border border-white/15 text-xs font-bold text-neutral-200 transition shadow-lg cursor-pointer whitespace-nowrap shrink-0"
+              title="Sign In with User ID or Create Account"
+            >
+              {currentUser?.isGuest ? <UserIcon className="w-3.5 h-3.5 text-[#81b64c]" /> : <LogIn className="w-3.5 h-3.5 text-[#81b64c]" />}
+              <span className="hidden sm:inline">Log In</span>
+            </button>
+          ) : null}
+
           {/* Sound Toggle */}
           <button
             onClick={onToggleMute}
-            className="p-2 rounded-xl bg-neutral-900/95 border border-neutral-700/80 text-neutral-300 hover:text-white hover:bg-neutral-800 transition shadow-lg cursor-pointer"
+            className="p-2 rounded-xl bg-neutral-900/95 border border-neutral-700/80 text-neutral-300 hover:text-white hover:bg-neutral-800 transition shadow-lg cursor-pointer shrink-0"
             title={isMuted ? 'Unmute Sound (M)' : 'Mute Sound (M)'}
           >
             {isMuted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-neutral-200" />}

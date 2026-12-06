@@ -274,9 +274,9 @@ export async function generateMoveHint(
     }
   }
 
-  // 3. Fallback: Ask Engine for Best Tactical Move
+  // 3. Fallback: Ask Engine for Best Tactical Move (strict 40ms budget so UI never stalls)
   try {
-    const bestMove = await getBestAIMove(chess, 'master');
+    const bestMove = await getBestAIMove(chess, 'intermediate', 40);
     if (bestMove) {
       const pieceType = bestMove.piece;
       const lesson = PIECE_LESSONS[pieceType] || PIECE_LESSONS.p;

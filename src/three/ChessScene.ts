@@ -27,6 +27,7 @@ export interface PieceObject {
   isMoving: boolean;
   moveProgress: number;
   startPos: THREE.Vector3;
+  onComplete?: () => void;
 }
 
 export class ChessSceneManager {
@@ -38,6 +39,9 @@ export class ChessSceneManager {
   private isSoftwareGl: boolean;
   private frameId: number = 0;
   private clock: THREE.Clock;
+  private needsRender: boolean = true;
+  private lastPulseTime: number = 0;
+  private resizeHandler?: () => void;
 
   // Materials & Themes
   private currentTheme: BoardThemeId = 'classical';
@@ -97,9 +101,9 @@ export class ChessSceneManager {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -114,7 +118,7 @@ export class ChessSceneManager {
     // 4. Controls
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
+    this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.05; // Prevent dipping beneath table
     this.controls.minDistance = 5;
     this.controls.maxDistance = 24;
@@ -125,9 +129,13 @@ export class ChessSceneManager {
     this.controls.enablePan = false;
     this.controls.enableZoom = true;
 
-    // Cancel camera animation when user interacts
+    // Cancel camera animation when user interacts & mark scene dirty on control changes
     this.controls.addEventListener('start', () => {
       this.isCameraTransitioning = false;
+      this.needsRender = true;
+    });
+    this.controls.addEventListener('change', () => {
+      this.needsRender = true;
     });
 
     // 5. Studio Environment & Lighting
@@ -163,8 +171,8 @@ export class ChessSceneManager {
     keyLight.position.set(7, 14, 8);
     keyLight.castShadow = !this.isSoftwareGl;
     if (keyLight.castShadow) {
-      keyLight.shadow.mapSize.width = 2048;
-      keyLight.shadow.mapSize.height = 2048;
+      keyLight.shadow.mapSize.width = 1024;
+      keyLight.shadow.mapSize.height = 1024;
       keyLight.shadow.camera.near = 2;
       keyLight.shadow.camera.far = 30;
       const d = 8.5;
@@ -172,7 +180,7 @@ export class ChessSceneManager {
       keyLight.shadow.camera.right = d;
       keyLight.shadow.camera.top = d;
       keyLight.shadow.camera.bottom = -d;
-      keyLight.shadow.bias = -0.0004;
+      keyLight.shadow.bias = -0.0005;
       keyLight.shadow.normalBias = 0.02;
     }
     this.scene.add(keyLight);
@@ -356,6 +364,7 @@ export class ChessSceneManager {
         this.pieces.delete(sq);
       }
     }
+    this.needsRender = true;
   }
 
   private spawnPiece(type: PieceType, color: PlayerColor, square: string): PieceObject {
@@ -392,8 +401,12 @@ export class ChessSceneManager {
     return pieceObj;
   }
 
+  public markDirty() {
+    this.needsRender = true;
+  }
+
   /**
-   * Animate a piece movement smoothly along a parabolic arc
+   * Animate a piece movement swiftly along a crisp parabolic arc (~140ms)
    */
   public animateMove(from: string, to: string, onComplete?: () => void) {
     if (this.elevatedPieceSquare === from) {
@@ -408,7 +421,6 @@ export class ChessSceneManager {
     // Check if target has enemy piece to capture
     const captured = this.pieces.get(to);
     if (captured && captured !== piece) {
-      // Animate capture kick-off to side tray
       this.animateCaptureToTray(captured);
       this.pieces.delete(to);
     }
@@ -421,16 +433,8 @@ export class ChessSceneManager {
     piece.targetPos.copy(this.squareToWorldPos(to));
     piece.isMoving = true;
     piece.moveProgress = 0;
-
-    // Track onComplete
-    const checkArrival = () => {
-      if (!piece.isMoving) {
-        if (onComplete) onComplete();
-      } else {
-        requestAnimationFrame(checkArrival);
-      }
-    };
-    requestAnimationFrame(checkArrival);
+    piece.onComplete = onComplete;
+    this.needsRender = true;
   }
 
   private animateCaptureToTray(captured: PieceObject) {
@@ -447,13 +451,13 @@ export class ChessSceneManager {
     // Scale slightly down to fit tray neatly
     captured.mesh.scale.set(0.85, 0.85, 0.85);
     this.capturedTrayPieces.push(captured.mesh);
+    this.needsRender = true;
   }
 
   /**
    * Set square selection & legal move indicator beacons
    */
   public setSelectedSquare(sq: string | null, legalMoves: string[] = []) {
-    // 1. Lower previously elevated piece back to resting board surface
     if (this.elevatedPieceSquare && this.elevatedPieceSquare !== sq) {
       const prevPiece = this.pieces.get(this.elevatedPieceSquare);
       if (prevPiece && !prevPiece.isMoving) {
@@ -465,7 +469,6 @@ export class ChessSceneManager {
     this.selectedSquare = sq;
     this.legalTargetSquares = legalMoves;
 
-    // 2. Physically elevate selected piece (+0.32) for instant tactile confirmation
     if (sq) {
       const piece = this.pieces.get(sq);
       if (piece && !piece.isMoving) {
@@ -475,6 +478,7 @@ export class ChessSceneManager {
     }
 
     this.rebuildHighlights();
+    this.needsRender = true;
   }
 
   public setLastMove(from: string | null, to: string | null) {
@@ -482,7 +486,10 @@ export class ChessSceneManager {
     this.lastMoveHighlights.forEach((m) => this.scene.remove(m));
     this.lastMoveHighlights = [];
 
-    if (!from || !to) return;
+    if (!from || !to) {
+      this.needsRender = true;
+      return;
+    }
 
     [from, to].forEach((sq) => {
       const pos = this.squareToWorldPos(sq);
@@ -501,6 +508,7 @@ export class ChessSceneManager {
       this.scene.add(ringMesh);
       this.lastMoveHighlights.push(ringMesh);
     });
+    this.needsRender = true;
   }
 
   public setCheckSquare(kingSquare: string | null, isCritical: boolean = false) {
@@ -513,7 +521,10 @@ export class ChessSceneManager {
       this.checkAlertRing = null;
     }
 
-    if (!kingSquare) return;
+    if (!kingSquare) {
+      this.needsRender = true;
+      return;
+    }
 
     const pos = this.squareToWorldPos(kingSquare);
     const geo = new THREE.CircleGeometry(0.56, 32);
@@ -547,6 +558,7 @@ export class ChessSceneManager {
       this.scene.add(alertRing);
       this.checkAlertRing = alertRing;
     }
+    this.needsRender = true;
   }
 
   /**
@@ -556,7 +568,10 @@ export class ChessSceneManager {
     this.hintHighlightMeshes.forEach((m) => this.scene.remove(m));
     this.hintHighlightMeshes = [];
 
-    if (!from || !to) return;
+    if (!from || !to) {
+      this.needsRender = true;
+      return;
+    }
 
     // 1. Highlight source piece with warm gold beacon
     const fromPos = this.squareToWorldPos(from);
@@ -590,6 +605,7 @@ export class ChessSceneManager {
     toMesh.userData = { square: to };
     this.scene.add(toMesh);
     this.hintHighlightMeshes.push(toMesh);
+    this.needsRender = true;
   }
 
   private rebuildHighlights() {
@@ -675,11 +691,13 @@ export class ChessSceneManager {
     if (preset === 'free') {
       this.isCameraTransitioning = false;
       this.setCameraLocked(false);
+      this.needsRender = true;
       return;
     }
 
     this.setCameraLocked(true);
     this.isCameraTransitioning = true;
+    this.needsRender = true;
     switch (preset) {
       case 'white':
         this.targetCameraPos.set(0, 9.2, 10.2);
@@ -720,6 +738,7 @@ export class ChessSceneManager {
     for (const piece of this.pieces.values()) {
       this.applyPieceMaterial(piece.mesh, piece.color);
     }
+    this.needsRender = true;
   }
 
   /**
@@ -811,7 +830,16 @@ export class ChessSceneManager {
     dom.addEventListener('pointerup', onPointerUp);
     dom.addEventListener('pointercancel', onPointerCancel);
 
-    const onResize = () => {
+    dom.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      cancelAnimationFrame(this.frameId);
+    });
+    dom.addEventListener('webglcontextrestored', () => {
+      this.needsRender = true;
+      this.startLoop();
+    });
+
+    this.resizeHandler = () => {
       if (!this.container) return;
       const w = this.container.clientWidth;
       const h = this.container.clientHeight;
@@ -819,71 +847,91 @@ export class ChessSceneManager {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      this.needsRender = true;
     };
 
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', this.resizeHandler);
   }
 
   private startLoop() {
     const tick = () => {
-      const delta = Math.min(this.clock.getDelta(), 0.1);
+      const delta = Math.min(this.clock.getDelta(), 0.08);
+      let activeAnimation = false;
 
       // 1. Camera interpolation when transitioning
       if (this.isCameraTransitioning) {
-        this.camera.position.lerp(this.targetCameraPos, delta * 4.5);
-        this.currentLookAt.lerp(this.targetCameraLookAt, delta * 4.5);
+        activeAnimation = true;
+        this.camera.position.lerp(this.targetCameraPos, delta * 7.5);
+        this.currentLookAt.lerp(this.targetCameraLookAt, delta * 7.5);
         this.camera.lookAt(this.currentLookAt);
         this.controls.target.copy(this.currentLookAt);
 
         if (this.camera.position.distanceTo(this.targetCameraPos) < 0.05) {
           this.isCameraTransitioning = false;
         }
-      } else {
+      } else if (!this.isCameraLocked) {
         this.controls.update();
       }
 
-      // 2. Animate pieces in motion
+      // 2. Fast snappy piece animation (~140ms)
       for (const piece of this.pieces.values()) {
         if (piece.isMoving) {
-          piece.moveProgress += delta * 3.2; // ~0.3s move duration
+          activeAnimation = true;
+          piece.moveProgress += delta * 7.2;
           const t = Math.min(piece.moveProgress, 1);
 
-          // Ease in-out parabolic jump
           const x = THREE.MathUtils.lerp(piece.startPos.x, piece.targetPos.x, t);
           const z = THREE.MathUtils.lerp(piece.startPos.z, piece.targetPos.z, t);
-          // Parabola arc: peak at t = 0.5 with height = 1.2
-          const y = THREE.MathUtils.lerp(piece.startPos.y, piece.targetPos.y, t) + Math.sin(t * Math.PI) * 1.1;
+          const y =
+            THREE.MathUtils.lerp(piece.startPos.y, piece.targetPos.y, t) +
+            Math.sin(t * Math.PI) * 0.65;
 
           piece.mesh.position.set(x, y, z);
 
           if (t >= 1) {
             piece.mesh.position.copy(piece.targetPos);
             piece.isMoving = false;
+            const cb = piece.onComplete;
+            piece.onComplete = undefined;
+            if (cb) cb();
           }
         }
       }
 
-      // 3. Subtle floating pulse for active indicators
+      // 3. Throttled lightweight pulse for active check rings / hints (~18fps so idle GPU load stays near 0%)
       const time = this.clock.getElapsedTime();
-      for (const mesh of this.squareHighlightMeshes) {
-        mesh.position.y = 0.584 + Math.sin(time * 6) * 0.015;
+      const hasPulses =
+        this.squareHighlightMeshes.length > 0 ||
+        this.hintHighlightMeshes.length > 0 ||
+        this.checkAlertRing !== null;
+
+      let shouldPulseRender = false;
+      if (hasPulses && time - this.lastPulseTime > 0.055) {
+        this.lastPulseTime = time;
+        shouldPulseRender = true;
+
+        for (const mesh of this.squareHighlightMeshes) {
+          mesh.position.y = 0.584 + Math.sin(time * 6) * 0.015;
+        }
+        for (const hintMesh of this.hintHighlightMeshes) {
+          const pulse = 1 + Math.sin(time * 7) * 0.08;
+          hintMesh.scale.set(pulse, pulse, pulse);
+          hintMesh.position.y = 0.585 + Math.sin(time * 6) * 0.02;
+        }
+        if (this.checkAlertRing) {
+          const ringScale = 1 + (Math.sin(time * 8) + 1) * 0.12;
+          this.checkAlertRing.scale.set(ringScale, ringScale, ringScale);
+          (this.checkAlertRing.material as THREE.MeshBasicMaterial).opacity =
+            0.4 + Math.sin(time * 8) * 0.3;
+        }
       }
 
-      // 4. Luminous pulse for recommended hint beacons
-      for (const hintMesh of this.hintHighlightMeshes) {
-        const pulse = 1 + Math.sin(time * 7) * 0.08;
-        hintMesh.scale.set(pulse, pulse, pulse);
-        hintMesh.position.y = 0.585 + Math.sin(time * 6) * 0.02;
+      // Render ONLY when moving, transitioning, dirty, or pulsing — keeps CPU/GPU cool and lag-free!
+      if (activeAnimation || this.needsRender || shouldPulseRender) {
+        this.renderer.render(this.scene, this.camera);
+        this.needsRender = false;
       }
 
-      // 5. Critical check danger ring expansion ripple
-      if (this.checkAlertRing) {
-        const ringScale = 1 + (Math.sin(time * 8) + 1) * 0.12;
-        this.checkAlertRing.scale.set(ringScale, ringScale, ringScale);
-        (this.checkAlertRing.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.sin(time * 8) * 0.3;
-      }
-
-      this.renderer.render(this.scene, this.camera);
       this.frameId = requestAnimationFrame(tick);
     };
 
@@ -892,6 +940,9 @@ export class ChessSceneManager {
 
   public dispose() {
     cancelAnimationFrame(this.frameId);
+    if (this.resizeHandler) {
+      window.removeEventListener('resize', this.resizeHandler);
+    }
     this.controls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement) {

@@ -169,18 +169,19 @@ function orderMoves(moves: Move[]): Move[] {
 }
 
 /**
- * Quiescence search to avoid horizon effect on captures
+ * Quiescence search with deadline guard to avoid blocking the main thread
  */
 function quiescence(
   chess: Chess,
   alpha: number,
   beta: number,
   isMaximizing: boolean,
-  maxQuiescenceDepth: number = 2
+  maxQuiescenceDepth: number = 1,
+  deadline: number = Infinity
 ): number {
   const standPat = evaluateBoard(chess);
 
-  if (maxQuiescenceDepth <= 0) return standPat;
+  if (maxQuiescenceDepth <= 0 || performance.now() > deadline) return standPat;
 
   if (isMaximizing) {
     if (standPat >= beta) return beta;
@@ -188,8 +189,9 @@ function quiescence(
 
     const captureMoves = orderMoves(chess.moves({ verbose: true }).filter((m) => m.captured));
     for (const move of captureMoves) {
+      if (performance.now() > deadline) break;
       chess.move(move);
-      const score = quiescence(chess, alpha, beta, false, maxQuiescenceDepth - 1);
+      const score = quiescence(chess, alpha, beta, false, maxQuiescenceDepth - 1, deadline);
       chess.undo();
 
       if (score >= beta) return beta;
@@ -202,8 +204,9 @@ function quiescence(
 
     const captureMoves = orderMoves(chess.moves({ verbose: true }).filter((m) => m.captured));
     for (const move of captureMoves) {
+      if (performance.now() > deadline) break;
       chess.move(move);
-      const score = quiescence(chess, alpha, beta, true, maxQuiescenceDepth - 1);
+      const score = quiescence(chess, alpha, beta, true, maxQuiescenceDepth - 1, deadline);
       chess.undo();
 
       if (score <= alpha) return alpha;
@@ -214,7 +217,7 @@ function quiescence(
 }
 
 /**
- * Alpha-Beta Minimax search
+ * Alpha-Beta Minimax search with strict time deadline
  */
 function minimax(
   chess: Chess,
@@ -222,10 +225,13 @@ function minimax(
   alpha: number,
   beta: number,
   isMaximizing: boolean,
-  useQuiescence: boolean = true
+  useQuiescence: boolean = true,
+  deadline: number = Infinity
 ): number {
-  if (depth === 0) {
-    return useQuiescence ? quiescence(chess, alpha, beta, isMaximizing, 2) : evaluateBoard(chess);
+  if (depth === 0 || performance.now() > deadline) {
+    return useQuiescence
+      ? quiescence(chess, alpha, beta, isMaximizing, 1, deadline)
+      : evaluateBoard(chess);
   }
 
   if (chess.isGameOver()) {
@@ -237,44 +243,53 @@ function minimax(
   if (isMaximizing) {
     let maxEval = -Infinity;
     for (const move of moves) {
+      if (performance.now() > deadline) break;
       chess.move(move);
-      const evaluation = minimax(chess, depth - 1, alpha, beta, false, useQuiescence);
+      const evaluation = minimax(chess, depth - 1, alpha, beta, false, useQuiescence, deadline);
       chess.undo();
       maxEval = Math.max(maxEval, evaluation);
       alpha = Math.max(alpha, evaluation);
       if (beta <= alpha) break;
     }
-    return maxEval;
+    return maxEval === -Infinity ? evaluateBoard(chess) : maxEval;
   } else {
     let minEval = Infinity;
     for (const move of moves) {
+      if (performance.now() > deadline) break;
       chess.move(move);
-      const evaluation = minimax(chess, depth - 1, alpha, beta, true, useQuiescence);
+      const evaluation = minimax(chess, depth - 1, alpha, beta, true, useQuiescence, deadline);
       chess.undo();
       minEval = Math.min(minEval, evaluation);
       beta = Math.min(beta, evaluation);
       if (beta <= alpha) break;
     }
-    return minEval;
+    return minEval === Infinity ? evaluateBoard(chess) : minEval;
   }
 }
 
+const yieldToFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 /**
- * Compute the best move for the AI given current difficulty level
+ * Compute the best move for the AI given current difficulty level.
+ * Uses a cloned board, strict time budget, and periodic yields so the UI never freezes.
  */
-export async function getBestAIMove(chess: Chess, difficulty: AIDifficulty): Promise<Move | null> {
+export async function getBestAIMove(
+  sourceChess: Chess,
+  difficulty: AIDifficulty,
+  maxBudgetMs?: number
+): Promise<Move | null> {
+  const chess = new Chess(sourceChess.fen());
   const legalMoves = chess.moves({ verbose: true });
   if (legalMoves.length === 0) return null;
 
   const isAIWhite = chess.turn() === 'w';
+  const startTime = performance.now();
 
-  // Novice level: 60% chance of random legal move, 40% chance of depth 1 evaluation
+  // Novice level: quick & fun
   if (difficulty === 'novice') {
-    if (Math.random() < 0.55) {
-      const randomIndex = Math.floor(Math.random() * legalMoves.length);
-      return legalMoves[randomIndex];
+    if (Math.random() < 0.5) {
+      return legalMoves[Math.floor(Math.random() * legalMoves.length)];
     }
-    // Simple 1-ply greedy evaluation
     let bestScore = isAIWhite ? -Infinity : Infinity;
     let chosenMoves: Move[] = [];
     for (const move of legalMoves) {
@@ -292,66 +307,34 @@ export async function getBestAIMove(chess: Chess, difficulty: AIDifficulty): Pro
     return chosenMoves[Math.floor(Math.random() * chosenMoves.length)] || legalMoves[0];
   }
 
-  // Intermediate: Depth 2 minimax without quiescence
-  if (difficulty === 'intermediate') {
-    let bestMove: Move = legalMoves[0];
-    let bestScore = isAIWhite ? -Infinity : Infinity;
-    const ordered = orderMoves(legalMoves);
+  // Budget & depth per difficulty
+  const budgetMs =
+    maxBudgetMs ??
+    (difficulty === 'intermediate' ? 65 : difficulty === 'master' ? 180 : 320);
+  const deadline = startTime + budgetMs;
+  const searchDepth =
+    difficulty === 'intermediate'
+      ? 1
+      : difficulty === 'master'
+      ? 2
+      : legalMoves.length > 26
+      ? 2
+      : 3;
+  const useQuiescence = difficulty !== 'intermediate';
 
-    for (const move of ordered) {
-      chess.move(move);
-      const score = minimax(chess, 2, -Infinity, Infinity, !isAIWhite, false);
-      chess.undo();
-
-      if (isAIWhite ? score > bestScore : score < bestScore) {
-        bestScore = score;
-        bestMove = move;
-      }
-    }
-    return bestMove;
-  }
-
-  // Master: Depth 3 with Alpha-Beta + Quiescence
-  if (difficulty === 'master') {
-    let bestMove: Move = legalMoves[0];
-    let bestScore = isAIWhite ? -Infinity : Infinity;
-    let alpha = -Infinity;
-    let beta = Infinity;
-    const ordered = orderMoves(legalMoves);
-
-    for (const move of ordered) {
-      chess.move(move);
-      const score = minimax(chess, 3, alpha, beta, !isAIWhite, true);
-      chess.undo();
-
-      if (isAIWhite) {
-        if (score > bestScore) {
-          bestScore = score;
-          bestMove = move;
-        }
-        alpha = Math.max(alpha, score);
-      } else {
-        if (score < bestScore) {
-          bestScore = score;
-          bestMove = move;
-        }
-        beta = Math.min(beta, score);
-      }
-    }
-    return bestMove;
-  }
-
-  // Grandmaster: Depth 4 (or depth 3 if high branching) with Alpha-Beta + Quiescence
-  const searchDepth = legalMoves.length > 28 ? 3 : 4;
-  let bestMove: Move = legalMoves[0];
+  const ordered = orderMoves(legalMoves);
+  let bestMove: Move = ordered[0];
   let bestScore = isAIWhite ? -Infinity : Infinity;
   let alpha = -Infinity;
   let beta = Infinity;
-  const ordered = orderMoves(legalMoves);
+  let lastYield = startTime;
 
-  for (const move of ordered) {
+  for (let i = 0; i < ordered.length; i++) {
+    const move = ordered[i];
+    if (i > 0 && performance.now() > deadline) break;
+
     chess.move(move);
-    const score = minimax(chess, searchDepth, alpha, beta, !isAIWhite, true);
+    const score = minimax(chess, searchDepth, alpha, beta, !isAIWhite, useQuiescence, deadline);
     chess.undo();
 
     if (isAIWhite) {
@@ -366,6 +349,13 @@ export async function getBestAIMove(chess: Chess, difficulty: AIDifficulty): Pro
         bestMove = move;
       }
       beta = Math.min(beta, score);
+    }
+
+    // Yield every ~16ms so frame rendering and user taps remain completely responsive
+    const now = performance.now();
+    if (now - lastYield > 16) {
+      lastYield = now;
+      await yieldToFrame();
     }
   }
 

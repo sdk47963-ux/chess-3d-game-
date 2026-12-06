@@ -1,0 +1,6 @@
+{
+  "name": "Grandmaster 3D Chess",
+  "description": "An immersive, photorealistic 3D chess game with procedural Staunton pieces, AI opponent, PBR studio lighting, move validation, sound effects, and customizable themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
